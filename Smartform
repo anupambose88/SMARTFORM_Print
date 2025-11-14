@@ -1,0 +1,162 @@
+  METHOD generate_barcode.
+***********************************************************************************************************
+* SAP                                                                                                     *
+* Asset Management Application                                                                            *
+***********************************************************************************************************
+* Author    : ITEOS                                                                                       *
+* verview   : Print Barcode and update ZAM_T_PRINT Table for Print Log                                    *
+***********************************************************************************************************
+* Importing      : IT_INPUTES     [Asset Number, Company Code and No of Print for one Asset]              *
+* Exporting      : EV_OUTPUT      [PDF URL]                                                               *
+***********************************************************************************************************
+***********************************************************************************************************
+* Modification Log                                                                                        *
+***********************************************************************************************************
+***********************************************************************************************************
+* TR_No              Date                   Author             Description                                *
+***********************************************************************************************************
+* S19K900031         [11-JUNE-2024]         [DEV1-AB]          Initial Verson                             *
+***********************************************************************************************************
+
+*Data Diclaration
+    DATA: lv_fname              TYPE          rs38l_fnam,
+          ls_output_options     TYPE          ssfcompop,
+          lv_language           TYPE          tdspras,
+          ls_control_parameters TYPE          ssfctrlop,
+          ls_output_data        TYPE          ssfcrescl,
+          lv_pdf_len            TYPE          i,
+          lv_pdf_xstring        TYPE          xstring,
+          lt_lines              TYPE TABLE OF tline,
+          lv_devtype            TYPE          rspoptype,
+          lv_app_type           TYPE          string,
+          lv_guid               TYPE          guid_32,
+          lo_cached_response    TYPE REF TO   if_http_response,
+          lt_tstotf             TYPE          tsfotf.
+
+    CONSTANTS: lvc_form_name TYPE fpname VALUE 'ZAM_ASSET_FORM1',
+               lvc_active    TYPE char10 VALUE 'Active'.
+
+    "Fetch Data From Database table.
+    IF it_inputes IS NOT INITIAL.
+      SELECT
+        pspnr,        "WBS Element
+        posid         "Work Breakdown Structure Element (WBS Element)
+      FROM prps
+      INTO TABLE @DATA(lt_prps)
+      FOR ALL ENTRIES IN @it_inputes
+      WHERE posid EQ @it_inputes-posid.
+
+      LOOP AT it_inputes ASSIGNING FIELD-SYMBOL(<lfs_inputes>).
+        DATA(ls_prps) = VALUE #( lt_prps[ posid = <lfs_inputes>-posid ] OPTIONAL ).
+        IF ls_prps IS NOT INITIAL.
+          <lfs_inputes>-pspnr = ls_prps-pspnr.
+        ENDIF.
+        CLEAR: ls_prps.
+      ENDLOOP.
+
+      SELECT *
+      FROM zmrl_asset_det
+      INTO TABLE @DATA(lt_asset)
+      FOR ALL ENTRIES IN @it_inputes
+      WHERE wbs EQ @it_inputes-pspnr
+        AND internal_order EQ @it_inputes-aufnr
+        AND sub_unique_non EQ @it_inputes-sub_unique_non.
+
+
+      TRY.
+
+          lv_language = sy-langu.
+          TRANSLATE lv_language TO UPPER CASE.
+          ls_control_parameters-langu = lv_language.
+
+          "* set control parameters to get the output text format (OTF) from Smart Forms
+          ls_control_parameters-no_dialog = 'X'.
+          ls_control_parameters-getotf   = 'X'.
+          ls_control_parameters-preview = space. "* No preview
+
+          "* get device type from language
+          CALL FUNCTION 'SSF_GET_DEVICE_TYPE'
+            EXPORTING
+              i_language             = lv_language
+            IMPORTING
+              e_devtype              = lv_devtype
+            EXCEPTIONS
+              no_language            = 1
+              language_not_installed = 2
+              no_devtype_found       = 3
+              system_error           = 4
+              OTHERS                 = 5.
+
+          "* set device type in output options
+          ls_output_options-tdprinter = lv_devtype.
+
+          "* set relevant output options
+          ls_output_options-tdnewid = 'X'. "Print parameters,
+          ls_output_options-tddelete = space. "Print parameters
+
+
+          "Get Functional Module Name
+          CALL FUNCTION 'SSF_FUNCTION_MODULE_NAME'
+            EXPORTING
+              formname           = lvc_form_name
+            IMPORTING
+              fm_name            = lv_fname
+            EXCEPTIONS
+              no_form            = 1
+              no_function_module = 2
+              OTHERS             = 3.
+
+        CATCH cx_root.
+      ENDTRY.
+
+      LOOP AT lt_asset INTO DATA(ls_asset).
+        DO iv_count TIMES.
+          CALL FUNCTION lv_fname
+            EXPORTING
+              control_parameters = ls_control_parameters
+              output_options     = ls_output_options
+              user_settings      = space
+              wa_asset           = ls_asset
+            IMPORTING
+              job_output_info    = ls_output_data
+            EXCEPTIONS
+              formatting_error   = 1
+              internal_error     = 2
+              send_error         = 3
+              user_canceled      = 4
+              OTHERS             = 5.
+          IF sy-subrc EQ 0.
+            APPEND LINES OF ls_output_data-otfdata[] TO lt_tstotf[].
+* Implement suitable error handling here
+          ENDIF.
+        ENDDO.
+
+        CLEAR: ls_asset.
+      ENDLOOP.
+    ENDIF.
+
+    IF lt_tstotf[] IS NOT INITIAL.
+      CALL FUNCTION 'CONVERT_OTF'
+        EXPORTING
+          format                = 'PDF'
+        IMPORTING
+          bin_filesize          = lv_pdf_len
+          bin_file              = lv_pdf_xstring       "binary file
+        TABLES
+          otf                   = lt_tstotf
+          lines                 = lt_lines
+        EXCEPTIONS
+          err_max_linewidth     = 1
+          err_format            = 2
+          err_conv_not_possible = 3
+          err_bad_otf           = 4
+          OTHERS                = 5.
+
+
+      IF sy-subrc EQ 0.
+        ev_output = lv_pdf_xstring.
+* Implement suitable error handling here
+      ENDIF.
+
+    ENDIF.
+  ENDMETHOD.
